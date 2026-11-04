@@ -528,11 +528,11 @@ ice_if_attach_pre(if_ctx_t ctx)
 	/* Setup ControlQ lengths */
 	ice_set_ctrlq_len(hw);
 
-reinit_hw:
-
 	fw_mode = ice_get_fw_mode(hw);
 	if (fw_mode == ICE_FW_MODE_REC) {
-		device_printf(dev, "Firmware recovery mode detected. Limiting functionality. Refer to Intel(R) Ethernet Adapters and Devices User Guide for details on firmware recovery mode.\n");
+		device_printf(dev, "Firmware recovery mode detected. \
+			Limiting functionality. Refer to Intel(R) Ethernet Adapters and \
+			Devices User Guide for details on firmware recovery mode.\n");
 
 		err = ice_attach_pre_recovery_mode(sc);
 		if (err)
@@ -574,14 +574,11 @@ reinit_hw:
 	if (err)
 		goto deinit_hw;
 
-	/*
-	 * Success indicates a change was made that requires a reinitialization
-	 * of the hardware
-	 */
 	err = ice_load_pkg_file(sc);
-	if (!err) {
-		ice_deinit_hw(hw);
-		goto reinit_hw;
+	if (err == ICE_ERR_RESET_FAILED) {
+		device_printf(dev,
+                  "Failed to re-init hardware after setting Tx topology\n");
+		goto deinit_hw;
 	}
 
 	err = ice_init_link_events(sc);
@@ -3583,10 +3580,8 @@ ice_init_link(struct ice_softc *sc)
 	} else {
 		ice_clear_state(&sc->state, ICE_STATE_PHY_FW_INIT_PENDING);
 
-		if (ice_is_e830(hw)) {
-			if (!(sc->ldo_tlv.options & ICE_LINK_OVERRIDE_PORT_DIS))
-				return;
-
+		if (ice_is_e830(hw) &&
+		    (sc->ldo_tlv.options & ICE_LINK_OVERRIDE_PORT_DIS) != 0) {
 			ice_set_state(&sc->state, ICE_STATE_TOTAL_PORT_SHUTDOWN);
 			ice_clear_state(&sc->state, ICE_STATE_LINK_ACTIVE_ON_DOWN);
 		}
