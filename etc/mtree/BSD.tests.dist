@@ -988,6 +988,8 @@
             ..
         ..
         pmc
+            amd
+            ..
         ..
         posixshm
         ..
@@ -1321,8 +1323,12 @@
         ..
         praudit
         ..
+        pkg
+        ..
         pw
         ..
+	pwd_mkdb
+	..
         quot
         ..
         rpcbind
