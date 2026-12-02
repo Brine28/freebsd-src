@@ -731,7 +731,7 @@ cpu_fetch_syscall_args(struct thread *td)
 	if (SV_PROC_FLAG(p, SV_ILP32) && narg > n) {
 		/* Expand the size of arguments copied from the stack */
 
-		for (i = narg; i >= n; i--)
+		for (i = narg - 1; i >= n; i--)
 			sa->args[i] = ((uint32_t *)(&sa->args[n]))[i-n];
 	}
 #endif
@@ -796,7 +796,8 @@ trap_pfault(struct trapframe *frame, bool user, int *signo, int *ucode)
 			ftype = VM_PROT_READ;
 	}
 #if defined(__powerpc64__) && defined(AIM)
-	if (radix_mmu && pmap_nofault(&p->p_vmspace->vm_pmap, eva, ftype) == 0)
+	if (radix_mmu && eva < VM_MAXUSER_ADDRESS &&
+	    pmap_nofault(&p->p_vmspace->vm_pmap, eva, ftype) == 0)
 		return (true);
 #endif
 

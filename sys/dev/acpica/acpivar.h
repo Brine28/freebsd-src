@@ -231,7 +231,7 @@ extern int	acpi_quirks;
 #define ACPI_Q_CLEAR_PME_ON_DETACH	(1 << 4)
 #define ACPI_Q_DELAY_BEFORE_EJECT_RESCAN	(1 << 5)
 
-#if defined(__amd64__) || defined(__i386__)
+#if defined(__amd64__)
 /*
  * Certain Intel BIOSes have buggy AML that specify an IRQ that is
  * edge-sensitive and active-lo.  Normally, edge-sensitive IRQs should
@@ -508,6 +508,9 @@ acpi_d_state_to_str(int state)
 char		*acpi_name(ACPI_HANDLE handle);
 int		acpi_avoid(ACPI_HANDLE handle);
 int		acpi_disabled(char *subsys);
+ssize_t		acpi_ad_get_property(struct acpi_device *ad,
+		    const char *propname, void *propvalue, size_t size,
+		    device_property_type_t type);
 int		acpi_get_acpi_device_path(device_t bus, device_t child,
 		    const char *locator, struct sbuf *sb);
 int		acpi_machdep_init(device_t dev);
@@ -631,5 +634,11 @@ device_t	acpi_iort_get_iwb_dev(int iwb_id);
 int	acpi_iort_lookup_pci_id(device_t bus, device_t child, uintptr_t *devid);
 int	acpi_iort_alloc_msi(device_t bus, device_t child, int *count);
 #endif
+
+int acpi_get_pld_info(struct sbuf *sb, uint8_t *pldbuf, size_t len);
+size_t acpi_add_pld_sysctl(ACPI_HANDLE ah, struct sysctl_ctx_list *ctx,
+			   struct sysctl_oid_list *tree, uint8_t *port_pld);
+ACPI_STATUS acpi_find_child_by_adr(ACPI_HANDLE pah, ACPI_HANDLE *cah, ACPI_INTEGER adr);
+
 #endif /* _KERNEL */
 #endif /* !_ACPIVAR_H_ */

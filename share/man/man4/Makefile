@@ -19,6 +19,7 @@ MAN=	aac.4 \
 	${_acpi_asus_wmi.4} \
 	${_acpi_dock.4} \
 	acpi_einj.4 \
+	acpi_fan.4 \
 	${_acpi_fujitsu.4} \
 	${_acpi_hp.4} \
 	${_acpi_ibm.4} \
@@ -480,7 +481,6 @@ MAN=	aac.4 \
 	pass.4 \
 	pca954x.4 \
 	pccbb.4 \
-	pcf.4 \
 	pcf8574.4 \
 	pcf8591.4 \
 	${_pchtherm.4} \
@@ -503,7 +503,6 @@ MAN=	aac.4 \
 	ps4dshock.4 \
 	ps5dsense.4 \
 	psm.4 \
-	pst.4 \
 	pt.4 \
 	ptnet.4 \
 	pts.4 \
@@ -614,7 +613,6 @@ MAN=	aac.4 \
 	tcp_bblog.4 \
 	tcp_bbr.4 \
 	tcp_rack.4 \
-	tdfx.4 \
 	termios.4 \
 	textdump.4 \
 	thunderbolt.4 \
@@ -658,7 +656,6 @@ MAN=	aac.4 \
 	${_vmx.4} \
 	vr.4 \
 	vt.4 \
-	vte.4 \
 	vtnet.4 \
 	watchdog.4 \
 	${_wbwd.4} \
@@ -847,7 +844,6 @@ MLINKS+=syscons.4 sc.4
 MLINKS+=tap.4 if_tap.4 \
 	tap.4 vmnet.4 \
 	tap.4 if_vmnet.4
-MLINKS+=tdfx.4 tdfx_linux.4
 MLINKS+=ti.4 if_ti.4
 MLINKS+=tty.4 cua.4
 MLINKS+=tun.4 if_tun.4
@@ -857,7 +853,6 @@ MLINKS+=vlan.4 if_vlan.4
 MLINKS+=vxlan.4 if_vxlan.4
 MLINKS+=${_vmx.4} ${_if_vmx.4}
 MLINKS+=vr.4 if_vr.4
-MLINKS+=vte.4 if_vte.4
 MLINKS+=vtnet.4 if_vtnet.4
 MLINKS+=watchdog.4 SW_WATCHDOG.4
 MLINKS+=wg.4 if_wg.4

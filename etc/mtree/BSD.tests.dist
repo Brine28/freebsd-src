@@ -431,6 +431,8 @@
         ..
         libkvm
         ..
+        liblutok
+        ..
         libmd
         ..
         libmp
@@ -446,6 +448,8 @@
         librt
         ..
         libsbuf
+        ..
+        libsys
         ..
         libsysdecode
         ..
@@ -899,6 +903,8 @@
             libkqueue
             ..
         ..
+        libkern
+        ..
         mac
             bsdextended
             ..
@@ -1297,6 +1303,8 @@
         ..
     ..
     usr.sbin
+        bhyve
+        ..
         certctl
         ..
         chown

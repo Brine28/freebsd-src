@@ -538,8 +538,7 @@ void (*pmap_stage2_invalidate_all)(uint64_t);
 
 #define	TLBI_RANGE_FIELDS(va, va_shift, num, scale, ttl)		\
 	(TLBI_RANGE_TG | ((u_long)(scale) << TLBI_RANGE_SCALE_SHIFT) |	\
-	((u_long)(num) << TLBI_RANGE_NUM_SHIFT) |			\
-	(pmap_ttl_support ? TLBI_RANGE_TTL(ttl) : 0) |			\
+	((u_long)(num) << TLBI_RANGE_NUM_SHIFT) | TLBI_RANGE_TTL(ttl) |	\
 	(((va) >> (va_shift)) & TLBI_RANGE_BADDR_MASK))
 
 static bool __read_frequently pmap_tlbi_range_support = false;
@@ -2230,7 +2229,7 @@ pmap_s1_invalidate_loop(vm_offset_t sva, vm_offset_t eva, vm_offset_t stride,
     int va_shift, vm_offset_t va_mask, uint64_t asid, bool kernel,
     bool final_only, int ttl)
 {
-	uint64_t units;
+	uint64_t r, units;
 	vm_size_t pages;
 	int scale, unit_shift;
 
@@ -2254,12 +2253,13 @@ pmap_s1_invalidate_loop(vm_offset_t sva, vm_offset_t eva, vm_offset_t stride,
 				continue;
 			}
 		}
+		r = asid | TLBI_VA(va);
+		if (pmap_ttl_support)
+			r |= TLBI_VA_TTL(ttl);
 		if (kernel)
-			pmap_s1_invalidate_kernel(asid | TLBI_VA(va),
-			    final_only);
+			pmap_s1_invalidate_kernel(r, final_only);
 		else
-			pmap_s1_invalidate_user(asid | TLBI_VA(va),
-			    final_only);
+			pmap_s1_invalidate_user(r, final_only);
 		va += stride;
 	}
 }
@@ -2303,9 +2303,9 @@ pmap_s1_invalidate_strided(pmap_t pmap, vm_offset_t sva, vm_offset_t eva,
  */
 static __inline void
 pmap_s1_invalidate_range(pmap_t pmap, vm_offset_t sva, vm_offset_t eva,
-    bool final_only)
+    bool final_only, int ttl)
 {
-	pmap_s1_invalidate_strided(pmap, sva, eva, L3_SIZE, final_only, TLBI_TTL_UNKNOWN);
+	pmap_s1_invalidate_strided(pmap, sva, eva, L3_SIZE, final_only, ttl);
 }
 
 static __inline void
@@ -2319,10 +2319,10 @@ pmap_s2_invalidate_range(pmap_t pmap, vm_offset_t sva, vm_offset_t eva,
 
 static __inline void
 pmap_invalidate_range(pmap_t pmap, vm_offset_t sva, vm_offset_t eva,
-    bool final_only)
+    bool final_only, int ttl)
 {
 	if (pmap->pm_stage == PM_STAGE1)
-		pmap_s1_invalidate_range(pmap, sva, eva, final_only);
+		pmap_s1_invalidate_range(pmap, sva, eva, final_only, ttl);
 	else
 		pmap_s2_invalidate_range(pmap, sva, eva, final_only);
 }
@@ -2729,7 +2729,8 @@ pmap_kenter(vm_offset_t sva, vm_size_t size, vm_paddr_t pa, int mode)
 		size -= PAGE_SIZE;
 	}
 	if ((old_l3e & ATTR_DESCR_VALID) != 0)
-		pmap_s1_invalidate_range(kernel_pmap, sva, va, true);
+		pmap_s1_invalidate_range(kernel_pmap, sva, va, true,
+		    TLBI_TTL_L3);
 	else {
 		/*
 		 * Because the old entries were invalid and the new mappings
@@ -2792,10 +2793,11 @@ pmap_kremove_device(vm_offset_t sva, vm_size_t size)
 
 			if (va != sva) {
 				pmap_s1_invalidate_range(kernel_pmap, sva, va,
-				    true);
+				    true, TLBI_TTL_L3);
 			}
 			pmap_clear(ptep);
-			pmap_s1_invalidate_page(kernel_pmap, va, true, TLBI_TTL_L2);
+			pmap_s1_invalidate_page(kernel_pmap, va, true,
+			    TLBI_TTL_L2);
 			PMAP_LOCK(kernel_pmap);
 			pmap_remove_kernel_l2(kernel_pmap, ptep, va);
 			PMAP_UNLOCK(kernel_pmap);
@@ -2830,7 +2832,8 @@ pmap_kremove_device(vm_offset_t sva, vm_size_t size)
 		}
 	}
 	if (va != sva)
-		pmap_s1_invalidate_range(kernel_pmap, sva, va, true);
+		pmap_s1_invalidate_range(kernel_pmap, sva, va, true,
+		    TLBI_TTL_L3);
 }
 
 /*
@@ -2889,7 +2892,7 @@ pmap_qenter(void *sva, vm_page_t *ma, int count)
 	}
 	if ((old_l3e & ATTR_DESCR_VALID) != 0)
 		pmap_s1_invalidate_range(kernel_pmap, (vm_offset_t)sva, va,
-		    true);
+		    true, TLBI_TTL_L3);
 	else {
 		/*
 		 * Because the old entries were invalid and the new mappings
@@ -2923,7 +2926,8 @@ pmap_qremove(void *sva, int count)
 
 		va += PAGE_SIZE;
 	}
-	pmap_s1_invalidate_range(kernel_pmap, (vm_offset_t)sva, va, true);
+	pmap_s1_invalidate_range(kernel_pmap, (vm_offset_t)sva, va, true,
+	    TLBI_TTL_L3);
 }
 
 /***************************************************
@@ -4407,7 +4411,7 @@ pmap_remove_l3c(pmap_t pmap, pt_entry_t *l3p, vm_offset_t va, vm_offset_t *vap,
 				 */
 				if (*vap != va_next) {
 					pmap_invalidate_range(pmap, *vap, va,
-					    true);
+					    true, TLBI_TTL_L3);
 					*vap = va_next;
 				}
 				rw_wunlock(*lockp);
@@ -4468,7 +4472,8 @@ pmap_remove_l3_range(pmap_t pmap, pd_entry_t l2e, vm_offset_t sva,
 		old_l3 = pmap_load(l3);
 		if (!pmap_l3_valid(old_l3)) {
 			if (va != eva) {
-				pmap_invalidate_range(pmap, va, sva, true);
+				pmap_invalidate_range(pmap, va, sva, true,
+				    TLBI_TTL_L3);
 				va = eva;
 			}
 			continue;
@@ -4520,7 +4525,7 @@ pmap_remove_l3_range(pmap_t pmap, pd_entry_t l2e, vm_offset_t sva,
 					 */
 					if (va != eva) {
 						pmap_invalidate_range(pmap, va,
-						    sva, true);
+						    sva, true, TLBI_TTL_L3);
 						va = eva;
 					}
 					rw_wunlock(*lockp);
@@ -4547,7 +4552,7 @@ pmap_remove_l3_range(pmap_t pmap, pd_entry_t l2e, vm_offset_t sva,
 			va = sva;
 	}
 	if (va != eva)
-		pmap_invalidate_range(pmap, va, sva, true);
+		pmap_invalidate_range(pmap, va, sva, true, TLBI_TTL_L3);
 }
 
 static void
@@ -4954,7 +4959,7 @@ pmap_mask_set_locked(pmap_t pmap, vm_offset_t sva, vm_offset_t eva, pt_entry_t m
 				if (va != va_next) {
 					if (invalidate)
 						pmap_s1_invalidate_range(pmap,
-						    va, sva, true);
+						    va, sva, true, TLBI_TTL_L3);
 					va = va_next;
 				}
 				if ((l3 & ATTR_CONTIGUOUS) != 0) {
@@ -5018,7 +5023,8 @@ pmap_mask_set_locked(pmap_t pmap, vm_offset_t sva, vm_offset_t eva, pt_entry_t m
 				va = sva;
 		}
 		if (va != va_next && invalidate)
-			pmap_s1_invalidate_range(pmap, va, sva, true);
+			pmap_s1_invalidate_range(pmap, va, sva, true,
+			    TLBI_TTL_L3);
 	}
 }
 
@@ -5157,7 +5163,8 @@ pmap_update_entry(pmap_t pmap, pd_entry_t *ptep, pd_entry_t newpte,
 	 * We always inline pmap_update_entry() so that constant propagation
 	 * and dead code elimination will specialize the following code.
 	 */
-	pmap_s1_invalidate_range(pmap, va, va + size, final_only);
+	pmap_s1_invalidate_range(pmap, va, va + size, final_only,
+	    TLBI_TTL_UNKNOWN);
 
 	/* Create the new mapping */
 	pmap_store(ptep, newpte);
@@ -5532,15 +5539,18 @@ static int
 pmap_enter_largepage(pmap_t pmap, vm_offset_t va, pt_entry_t pte, int flags,
     int psind)
 {
-	pd_entry_t *l0p, *l1p, *l2p, *l3p, newpte, origpte, *tl3p;
+	pd_entry_t *l0p, *l1p, *l2p, *l3p, newpte, origpte, *ptep;
 	vm_page_t mp;
 
 	PMAP_LOCK_ASSERT(pmap, MA_OWNED);
+	PMAP_ASSERT_STAGE1(pmap);
 	KASSERT(psind > 0 && psind < MAXPAGESIZES,
 	    ("psind %d unexpected", psind));
 	KASSERT((PTE_TO_PHYS(pte) & (pagesizes[psind] - 1)) == 0,
 	    ("unaligned phys address %#lx pte %#lx psind %d",
 	    PTE_TO_PHYS(pte), pte, psind));
+	KASSERT((va & (pagesizes[psind] - 1)) == 0,
+	    ("unaligned va %#lx psind %d", va, psind));
 
 restart:
 	newpte = pte;
@@ -5563,11 +5573,9 @@ restart:
 				goto restart;
 			}
 			l1p = pmap_l0_to_l1(l0p, va);
-			KASSERT(l1p != NULL, ("va %#lx lost l1 entry", va));
 			origpte = pmap_load(l1p);
 		} else {
 			l1p = pmap_l0_to_l1(l0p, va);
-			KASSERT(l1p != NULL, ("va %#lx lost l1 entry", va));
 			origpte = pmap_load(l1p);
 			if ((origpte & ATTR_DESCR_VALID) == 0) {
 				mp = PTE_TO_VM_PAGE(pmap_load(l0p));
@@ -5579,7 +5587,7 @@ restart:
 		    (origpte & ATTR_DESCR_VALID) == 0,
 		    ("va %#lx changing 1G phys page l1 %#lx newpte %#lx",
 		    va, origpte, newpte));
-		pmap_store(l1p, newpte);
+		ptep = l1p;
 	} else if (psind == 2) {
 		KASSERT(pagesizes[psind] == L2_SIZE,
 		    ("pagesizes[%d] != L2_SIZE", psind));
@@ -5610,7 +5618,7 @@ restart:
 		    PTE_TO_PHYS(origpte) == PTE_TO_PHYS(newpte)),
 		    ("va %#lx changing 2M phys page l2 %#lx newpte %#lx",
 		    va, origpte, newpte));
-		pmap_store(l2p, newpte);
+		ptep = l2p;
 	} else /* (psind == 1) */ {
 		KASSERT(pagesizes[psind] == L3C_SIZE,
 		    ("pagesizes[%d] != L3C_SIZE", psind));
@@ -5628,21 +5636,38 @@ restart:
 			mp->ref_count += L3C_ENTRIES - 1;
 			l3p = VM_PAGE_TO_DMAP(mp);
 			l3p = &l3p[pmap_l3_index(va)];
+			origpte = pmap_load(l3p);
 		} else {
 			l3p = pmap_l2_to_l3(l2p, va);
-			if ((pmap_load(l3p) & ATTR_DESCR_VALID) == 0) {
+			origpte = pmap_load(l3p);
+			if ((origpte & ATTR_DESCR_VALID) == 0) {
 				mp = PTE_TO_VM_PAGE(pmap_load(l2p));
 				mp->ref_count += L3C_ENTRIES;
 			}
 		}
-		for (tl3p = l3p; tl3p < &l3p[L3C_ENTRIES]; tl3p++) {
-			origpte = pmap_load(tl3p);
+		ptep = l3p;
+	}
+
+	/*
+	 * Conditionally sync the icache.  See pmap_enter() for details.  Large
+	 * pages are unmanaged, so PGA_ICACHE_SYNCED is never set on them.
+	 */
+	if ((newpte & ATTR_S1_UXN) == 0 &&
+	    ((origpte & ATTR_DESCR_VALID) == 0 ||
+	    (origpte & ATTR_S1_UXN) != 0) &&
+	    (newpte & ATTR_S1_IDX_MASK) == ATTR_S1_IDX(VM_MEMATTR_WRITE_BACK))
+		cpu_icache_sync_range(PHYS_TO_DMAP(PTE_TO_PHYS(newpte)),
+		    pagesizes[psind]);
+
+	if (psind == 1) {
+		for (l3p = ptep; l3p < &ptep[L3C_ENTRIES]; l3p++) {
+			origpte = pmap_load(l3p);
 			KASSERT((origpte & ATTR_DESCR_VALID) == 0 ||
 			    ((origpte & ATTR_CONTIGUOUS) != 0 &&
 			    PTE_TO_PHYS(origpte) == PTE_TO_PHYS(newpte)),
 			    ("va %#lx changing 64K phys page l3 %#lx newpte %#lx",
 			    va, origpte, newpte));
-			pmap_store(tl3p, newpte);
+			pmap_store(l3p, newpte);
 			newpte += L3_SIZE;
 		}
 		/*
@@ -5650,7 +5675,8 @@ restart:
 		 * detect wiring-only changes.
 		 */
 		newpte -= L3_SIZE;
-	}
+	} else
+		pmap_store(ptep, newpte);
 
 	/*
 	 * A page fault does not automatically invalidate the TLB entry for a
@@ -5662,7 +5688,7 @@ restart:
 	if ((origpte & ATTR_DESCR_VALID) != 0 &&
 	    ((origpte ^ newpte) & ~ATTR_SW_WIRED) != 0)
 		pmap_invalidate_range(pmap, va, va + (psind == 1 ?
-		    L3C_SIZE : PAGE_SIZE), true);
+		    L3C_SIZE : PAGE_SIZE), true, TLBI_TTL_UNKNOWN);
 	else
 		dsb(ishst);
 
@@ -5869,7 +5895,7 @@ pmap_enter(pmap_t pmap, vm_offset_t va, vm_page_t m, vm_prot_t prot,
 
 	lock = NULL;
 	PMAP_LOCK(pmap);
-	if ((flags & PMAP_ENTER_LARGEPAGE) != 0) {
+	if (__predict_false((flags & PMAP_ENTER_LARGEPAGE) != 0)) {
 		KASSERT((m->oflags & VPO_UNMANAGED) != 0,
 		    ("managed largepage va %#lx flags %#x", va, flags));
 		if (psind == 3) {
@@ -8369,12 +8395,14 @@ pmap_advise(pmap_t pmap, vm_offset_t sva, vm_offset_t eva, int advice)
 			continue;
 maybe_invlrng:
 			if (va != va_next) {
-				pmap_s1_invalidate_range(pmap, va, sva, true);
+				pmap_s1_invalidate_range(pmap, va, sva,
+				    true, TLBI_TTL_L3);
 				va = va_next;
 			}
 		}
 		if (va != va_next)
-			pmap_s1_invalidate_range(pmap, va, sva, true);
+			pmap_s1_invalidate_range(pmap, va, sva, true,
+			    TLBI_TTL_L3);
 	}
 	PMAP_UNLOCK(pmap);
 }
@@ -9465,7 +9493,7 @@ pmap_demote_l3c(pmap_t pmap, pt_entry_t *l3p, vm_offset_t va)
 	}
 	if ((nbits & ATTR_AF) != 0) {
 		pmap_invalidate_range(pmap, va & ~L3C_OFFSET, (va + L3C_SIZE) &
-		    ~L3C_OFFSET, true);
+		    ~L3C_OFFSET, true, TLBI_TTL_L3);
 	}
 
 	/*
@@ -10047,6 +10075,16 @@ pmap_fault(pmap_t pmap, uint64_t esr, uint64_t far)
 
 	if (pmap->pm_stage == PM_STAGE2)
 		return (pmap_stage2_fault(pmap, esr, far));
+
+	/*
+	 * pmap_pte() ignores the high-order address bits that distinguish
+	 * between kernel and user virtual addresses.  Consequently, given a
+	 * user pmap and a kernel virtual address, pmap_pte() is not
+	 * guaranteed to fail.  It may return the PTE for the user virtual
+	 * address with the same low-order bits.
+	 */
+	KASSERT(ADDR_IS_KERNEL(far) == (pmap == kernel_pmap),
+	    ("%s: address %#lx is not in pmap %p", __func__, far, pmap));
 
 	/* Data and insn aborts use same encoding for FSC field. */
 	switch (esr & ISS_DATA_DFSC_MASK) {

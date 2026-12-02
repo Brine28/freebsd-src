@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (c) 2017 Dell EMC
- * Copyright (c) 2000-2001, 2003 David O'Brien
+ * Copyright (c) 2000-2001, 2003, 2026 David O'Brien
  * Copyright (c) 1995-1996 Søren Schmidt
  * Copyright (c) 1996 Peter Wemm
  * All rights reserved.
@@ -147,7 +147,7 @@ SYSCTL_INT(ELF_NODE_OID, OID_AUTO,
 static int __elfN(vdso) = 0;
 #endif
 
-#if __ELF_WORD_SIZE == 32 && (defined(__amd64__) || defined(__i386__))
+#if __ELF_WORD_SIZE == 32 && defined(__amd64__)
 int i386_read_exec = 0;
 SYSCTL_INT(ELF_NODE_OID, OID_AUTO, read_exec, CTLFLAG_RW, &i386_read_exec, 0,
     "enable execution from readable segments");
@@ -875,7 +875,7 @@ __elfN(load_interp_file)(struct thread *td, const char *file, u_long *addr,
 		goto fail;
 
 	if (imgp->proc->p_sysent->sv_protect != NULL)
-		imgp->proc->p_sysent->sv_protect(imgp, SVP_INTERP);
+		imgp->proc->p_sysent->sv_protect(imgp, rbase, phdr, SVP_INTERP);
 
 	*addr = base_addr;
 	*entry = (unsigned long)hdr->e_entry + rbase;
@@ -1012,6 +1012,14 @@ __elfN(enforce_limits)(struct image_params *imgp, const Elf_Ehdr *hdr,
 	return (0);
 }
 
+/*
+ * Maximum size of the PT_INTERP segment.  Linux accepts up to its POSIX
+ * PATH_MAX (4096) bytes, and some toolchains (e.g. the Yocto/Poky relocatable
+ * SDK) NUL-pad the interpreter path out to that size so that it can be
+ * rewritten in place.  The path itself must still fit in MAXPATHLEN.
+ */
+#define	PT_INTERP_SEG_MAXSZ	MAX(MAXPATHLEN, 4096)
+
 static int
 __elfN(get_interp)(struct image_params *imgp, const Elf_Phdr *phdr,
     char **interpp, bool *free_interpp)
@@ -1024,7 +1032,7 @@ __elfN(get_interp)(struct image_params *imgp, const Elf_Phdr *phdr,
 	ASSERT_VOP_LOCKED(imgp->vp, __func__);
 
 	/* Path to interpreter */
-	if (phdr->p_filesz < 2 || phdr->p_filesz > MAXPATHLEN) {
+	if (phdr->p_filesz < 2 || phdr->p_filesz > PT_INTERP_SEG_MAXSZ) {
 		uprintf("Invalid PT_INTERP\n");
 		return (ENOEXEC);
 	}
@@ -1405,7 +1413,7 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	imgp->entry_addr = entry;
 
 	if (sv->sv_protect != NULL)
-		sv->sv_protect(imgp, SVP_IMAGE);
+		sv->sv_protect(imgp, imgp->et_dyn_addr, phdr, SVP_IMAGE);
 
 	if (interp != NULL) {
 		VOP_UNLOCK(imgp->vp);
@@ -2525,9 +2533,7 @@ __elfN(note_threadmd)(void *arg, struct sbuf *sb, size_t *sizep)
 	*sizep = size;
 }
 
-#ifdef KINFO_PROC_SIZE
 CTASSERT(sizeof(struct kinfo_proc) == KINFO_PROC_SIZE);
-#endif
 
 static void
 __elfN(note_procstat_proc)(void *arg, struct sbuf *sb, size_t *sizep)
@@ -2552,9 +2558,7 @@ __elfN(note_procstat_proc)(void *arg, struct sbuf *sb, size_t *sizep)
 	*sizep = size;
 }
 
-#ifdef KINFO_FILE_SIZE
 CTASSERT(sizeof(struct kinfo_file) == KINFO_FILE_SIZE);
-#endif
 
 static void
 note_procstat_files(void *arg, struct sbuf *sb, size_t *sizep)
@@ -2604,9 +2608,7 @@ note_procstat_files(void *arg, struct sbuf *sb, size_t *sizep)
 	}
 }
 
-#ifdef KINFO_VMENTRY_SIZE
 CTASSERT(sizeof(struct kinfo_vmentry) == KINFO_VMENTRY_SIZE);
-#endif
 
 static void
 note_procstat_vmmap(void *arg, struct sbuf *sb, size_t *sizep)
@@ -3010,7 +3012,7 @@ __elfN(trans_prot)(Elf_Word flags)
 		prot |= VM_PROT_WRITE;
 	if (flags & PF_R)
 		prot |= VM_PROT_READ;
-#if __ELF_WORD_SIZE == 32 && (defined(__amd64__) || defined(__i386__))
+#if __ELF_WORD_SIZE == 32 && defined(__amd64__)
 	if (i386_read_exec && (flags & PF_R))
 		prot |= VM_PROT_EXECUTE;
 #endif

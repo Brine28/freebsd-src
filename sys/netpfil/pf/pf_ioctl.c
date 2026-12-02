@@ -559,10 +559,14 @@ pf_free_eth_rule(struct pf_keth_rule *rule)
 	if (rule->kif)
 		pfi_kkif_unref(rule->kif);
 
-	if (rule->ipsrc.addr.type == PF_ADDR_TABLE)
-		pfr_detach_table(rule->ipsrc.addr.p.tbl);
-	if (rule->ipdst.addr.type == PF_ADDR_TABLE)
-		pfr_detach_table(rule->ipdst.addr.p.tbl);
+	if (rule->ipsrc.addr.type == PF_ADDR_TABLE) {
+		if (rule->ipsrc.addr.p.tbl)
+			pfr_detach_table(rule->ipsrc.addr.p.tbl);
+	}
+	if (rule->ipdst.addr.type == PF_ADDR_TABLE) {
+		if (rule->ipdst.addr.p.tbl)
+			pfr_detach_table(rule->ipdst.addr.p.tbl);
+	}
 
 	counter_u64_free(rule->evaluations);
 	for (int i = 0; i < 2; i++) {
@@ -593,18 +597,22 @@ pf_free_rule(struct pf_krule *rule)
 #endif
 	switch (rule->src.addr.type) {
 	case PF_ADDR_DYNIFTL:
-		pfi_dynaddr_remove(rule->src.addr.p.dyn);
+		if (rule->src.addr.p.dyn)
+			pfi_dynaddr_remove(rule->src.addr.p.dyn);
 		break;
 	case PF_ADDR_TABLE:
-		pfr_detach_table(rule->src.addr.p.tbl);
+		if (rule->src.addr.p.tbl)
+			pfr_detach_table(rule->src.addr.p.tbl);
 		break;
 	}
 	switch (rule->dst.addr.type) {
 	case PF_ADDR_DYNIFTL:
-		pfi_dynaddr_remove(rule->dst.addr.p.dyn);
+		if (rule->dst.addr.p.dyn)
+			pfi_dynaddr_remove(rule->dst.addr.p.dyn);
 		break;
 	case PF_ADDR_TABLE:
-		pfr_detach_table(rule->dst.addr.p.tbl);
+		if (rule->dst.addr.p.tbl)
+			pfr_detach_table(rule->dst.addr.p.tbl);
 		break;
 	}
 	if (rule->overload_tbl)
@@ -2859,8 +2867,6 @@ pf_rule_to_krule(const struct pf_rule *rule, struct pf_krule *krule)
 	krule->max_src_conn = rule->max_src_conn;
 	krule->max_src_conn_rate.limit = rule->max_src_conn_rate.limit;
 	krule->max_src_conn_rate.seconds = rule->max_src_conn_rate.seconds;
-	krule->qid = rule->qid;
-	krule->pqid = rule->pqid;
 	krule->nr = rule->nr;
 	krule->prob = rule->prob;
 	krule->cuid = rule->cuid;
@@ -2869,8 +2875,6 @@ pf_rule_to_krule(const struct pf_rule *rule, struct pf_krule *krule)
 	krule->return_icmp = rule->return_icmp;
 	krule->return_icmp6 = rule->return_icmp6;
 	krule->max_mss = rule->max_mss;
-	krule->tag = rule->tag;
-	krule->match_tag = rule->match_tag;
 	krule->scrub_flags = rule->scrub_flags;
 
 	bcopy(&rule->uid, &krule->uid, sizeof(krule->uid));
@@ -3013,6 +3017,9 @@ pf_ioctl_addrule(struct pf_krule *rule, uint32_t ticket,
 
 #define	ERROUT(x)		ERROUT_FUNCTION(errout, x)
 #define	ERROUT_UNLOCKED(x)	ERROUT_FUNCTION(errout_unlocked, x)
+
+	if (anchor == NULL || anchor_call == NULL)
+		ERROUT_UNLOCKED(EINVAL);
 
 	if ((rule->return_icmp >> 8) > ICMP_MAXTYPE)
 		ERROUT_UNLOCKED(EINVAL);
@@ -3210,6 +3217,8 @@ pf_ioctl_addrule(struct pf_krule *rule, uint32_t ticket,
 #undef ERROUT
 #undef ERROUT_UNLOCKED
 errout:
+	pf_free_rule(rule);
+	rule = NULL;
 	PF_RULES_WUNLOCK();
 	PF_CONFIG_UNLOCK();
 errout_unlocked:
@@ -4168,6 +4177,12 @@ pfioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags, struct thread *td
 
 	CURVNET_SET(TD_TO_VNET(td));
 
+	/* Don't allow ioctl calls until we're fully initialised. */
+	if (V_pf_vnet_active == 0) {
+		error = EBUSY;
+		goto fail;
+	}
+
 	switch (cmd) {
 #ifdef COMPAT_FREEBSD14
 	case DIOCSTART:
@@ -4211,6 +4226,8 @@ pfioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags, struct thread *td
 
 		anchor = nvlist_get_string(nvl, "anchor");
 
+		PF_RULES_RLOCK();
+
 		rs = pf_find_keth_ruleset(anchor);
 
 		nvlist_destroy(nvl);
@@ -4218,15 +4235,17 @@ pfioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags, struct thread *td
 		free(packed, M_NVLIST);
 		packed = NULL;
 
-		if (rs == NULL)
+		if (rs == NULL) {
+			PF_RULES_RUNLOCK();
 			ERROUT(ENOENT);
+		}
 
 		/* Reply */
 		nvl = nvlist_create(0);
-		if (nvl == NULL)
+		if (nvl == NULL) {
+			PF_RULES_RUNLOCK();
 			ERROUT(ENOMEM);
-
-		PF_RULES_RLOCK();
+		}
 
 		ticket = rs->active.ticket;
 		tail = TAILQ_LAST(rs->active.rules, pf_keth_ruleq);
@@ -4259,7 +4278,6 @@ DIOCGETETHRULES_error:
 	}
 
 	case DIOCGETETHRULE: {
-		struct epoch_tracker	 et;
 		struct pfioc_nv		*nv = (struct pfioc_nv *)addr;
 		nvlist_t		*nvl = NULL;
 		void			*nvlpacked = NULL;
@@ -4322,15 +4340,19 @@ DIOCGETETHRULES_error:
 			PF_RULES_RUNLOCK();
 			ERROUT(ENOENT);
 		}
-		/* Make sure rule can't go away. */
-		NET_EPOCH_ENTER(et);
-		PF_RULES_RUNLOCK();
 		nvl = pf_keth_rule_to_nveth_rule(rule);
 		if (pf_keth_anchor_nvcopyout(rs, rule, nvl)) {
-			NET_EPOCH_EXIT(et);
+			PF_RULES_RUNLOCK();
 			ERROUT(EBUSY);
 		}
-		NET_EPOCH_EXIT(et);
+		if (clear) {
+			counter_u64_zero(rule->evaluations);
+			for (int i = 0; i < 2; i++) {
+				counter_u64_zero(rule->packets[i]);
+				counter_u64_zero(rule->bytes[i]);
+			}
+		}
+		PF_RULES_RUNLOCK();
 		if (nvl == NULL)
 			ERROUT(ENOMEM);
 
@@ -4344,13 +4366,6 @@ DIOCGETETHRULES_error:
 			ERROUT(ENOSPC);
 
 		error = copyout(nvlpacked, nv->data, nv->len);
-		if (error == 0 && clear) {
-			counter_u64_zero(rule->evaluations);
-			for (int i = 0; i < 2; i++) {
-				counter_u64_zero(rule->packets[i]);
-				counter_u64_zero(rule->bytes[i]);
-			}
-		}
 
 #undef ERROUT
 DIOCGETETHRULE_error:
@@ -4368,7 +4383,8 @@ DIOCGETETHRULE_error:
 		struct pfi_kkif		*kif = NULL, *bridge_to_kif = NULL;
 		const char		*anchor = "", *anchor_call = "";
 
-#define ERROUT(x)	ERROUT_IOCTL(DIOCADDETHRULE_error, x)
+#define ERROUT_LOCKED(x)	ERROUT_IOCTL(DIOCADDETHRULE_error_locked, x)
+#define ERROUT(x)		ERROUT_IOCTL(DIOCADDETHRULE_error, x)
 
 		if (nv->len > pf_ioctl_maxcount)
 			ERROUT(ENOMEM);
@@ -4390,25 +4406,14 @@ DIOCGETETHRULE_error:
 		if (nvlist_exists_string(nvl, "anchor_call"))
 			anchor_call = nvlist_get_string(nvl, "anchor_call");
 
-		ruleset = pf_find_keth_ruleset(anchor);
-		if (ruleset == NULL)
-			ERROUT(EINVAL);
-
-		if (nvlist_get_number(nvl, "ticket") !=
-		    ruleset->inactive.ticket) {
-			DPFPRINTF(PF_DEBUG_MISC,
-			    "ticket: %d != %d",
-			    (u_int32_t)nvlist_get_number(nvl, "ticket"),
-			    ruleset->inactive.ticket);
-			ERROUT(EBUSY);
-		}
-
 		rule = malloc(sizeof(*rule), M_PFRULE, M_WAITOK);
 		rule->timestamp = NULL;
 
 		error = pf_nveth_rule_to_keth_rule(nvl, rule);
-		if (error != 0)
+		if (error != 0) {
+			free(rule, M_PFRULE);
 			ERROUT(error);
+		}
 
 		if (rule->ifname[0])
 			kif = pf_kkif_create(M_WAITOK);
@@ -4423,15 +4428,29 @@ DIOCGETETHRULE_error:
 		    M_WAITOK | M_ZERO);
 
 		PF_RULES_WLOCK();
+		ruleset = pf_find_keth_ruleset(anchor);
+		if (ruleset == NULL)
+			ERROUT_LOCKED(EINVAL);
+
+		if (nvlist_get_number(nvl, "ticket") !=
+		    ruleset->inactive.ticket) {
+			DPFPRINTF(PF_DEBUG_MISC,
+			    "ticket: %d != %d",
+			    (u_int32_t)nvlist_get_number(nvl, "ticket"),
+			    ruleset->inactive.ticket);
+			ERROUT_LOCKED(EBUSY);
+		}
 
 		if (rule->ifname[0]) {
 			rule->kif = pfi_kkif_attach(kif, rule->ifname);
+			kif = NULL;
 			pfi_kkif_ref(rule->kif);
 		} else
 			rule->kif = NULL;
 		if (rule->bridge_to_name[0]) {
 			rule->bridge_to = pfi_kkif_attach(bridge_to_kif,
 			    rule->bridge_to_name);
+			bridge_to_kif = NULL;
 			pfi_kkif_ref(rule->bridge_to);
 		} else
 			rule->bridge_to = NULL;
@@ -4458,17 +4477,11 @@ DIOCGETETHRULE_error:
 		if (error == 0 && rule->ipsrc.addr.type == PF_ADDR_TABLE)
 			error = pf_eth_addr_setup(ruleset, &rule->ipsrc.addr);
 
-		if (error) {
-			pf_free_eth_rule(rule);
-			PF_RULES_WUNLOCK();
-			ERROUT(error);
-		}
+		if (error)
+			ERROUT_LOCKED(error);
 
-		if (pf_keth_anchor_setup(rule, ruleset, anchor_call)) {
-			pf_free_eth_rule(rule);
-			PF_RULES_WUNLOCK();
-			ERROUT(EINVAL);
-		}
+		if (pf_keth_anchor_setup(rule, ruleset, anchor_call))
+			ERROUT_LOCKED(EINVAL);
 
 		tail = TAILQ_LAST(ruleset->inactive.rules, pf_keth_ruleq);
 		if (tail)
@@ -4477,10 +4490,16 @@ DIOCGETETHRULE_error:
 			rule->nr = 0;
 
 		TAILQ_INSERT_TAIL(ruleset->inactive.rules, rule, entries);
-
-		PF_RULES_WUNLOCK();
+		rule = NULL;
 
 #undef ERROUT
+#undef ERROUT_LOCKED
+DIOCADDETHRULE_error_locked:
+		pf_kkif_free(kif);
+		pf_kkif_free(bridge_to_kif);
+		pf_free_eth_rule(rule);
+		PF_RULES_WUNLOCK();
+
 DIOCADDETHRULE_error:
 		nvlist_destroy(nvl);
 		free(nvlpacked, M_NVLIST);
@@ -4488,7 +4507,6 @@ DIOCADDETHRULE_error:
 	}
 
 	case DIOCGETETHRULESETS: {
-		struct epoch_tracker	 et;
 		struct pfioc_nv		*nv = (struct pfioc_nv *)addr;
 		nvlist_t		*nvl = NULL;
 		void			*nvlpacked = NULL;
@@ -4512,11 +4530,11 @@ DIOCADDETHRULE_error:
 		if (! nvlist_exists_string(nvl, "path"))
 			ERROUT(EBADMSG);
 
-		NET_EPOCH_ENTER(et);
+		PF_RULES_RLOCK();
 
 		if ((ruleset = pf_find_keth_ruleset(
 		    nvlist_get_string(nvl, "path"))) == NULL) {
-			NET_EPOCH_EXIT(et);
+			PF_RULES_RUNLOCK();
 			ERROUT(ENOENT);
 		}
 
@@ -4530,7 +4548,7 @@ DIOCADDETHRULE_error:
 				nr++;
 		}
 
-		NET_EPOCH_EXIT(et);
+		PF_RULES_RUNLOCK();
 
 		nvlist_destroy(nvl);
 		nvl = NULL;
@@ -4562,7 +4580,6 @@ DIOCGETETHRULESETS_error:
 	}
 
 	case DIOCGETETHRULESET: {
-		struct epoch_tracker	 et;
 		struct pfioc_nv		*nv = (struct pfioc_nv *)addr;
 		nvlist_t		*nvl = NULL;
 		void			*nvlpacked = NULL;
@@ -4591,11 +4608,11 @@ DIOCGETETHRULESETS_error:
 
 		req_nr = nvlist_get_number(nvl, "nr");
 
-		NET_EPOCH_ENTER(et);
+		PF_RULES_RLOCK();
 
 		if ((ruleset = pf_find_keth_ruleset(
 		    nvlist_get_string(nvl, "path"))) == NULL) {
-			NET_EPOCH_EXIT(et);
+			PF_RULES_RUNLOCK();
 			ERROUT(ENOENT);
 		}
 
@@ -4606,7 +4623,7 @@ DIOCGETETHRULESETS_error:
 
 		nvl = nvlist_create(0);
 		if (nvl == NULL) {
-			NET_EPOCH_EXIT(et);
+			PF_RULES_RUNLOCK();
 			ERROUT(ENOMEM);
 		}
 
@@ -4628,7 +4645,6 @@ DIOCGETETHRULESETS_error:
 			}
 		}
 
-		NET_EPOCH_EXIT(et);
 		if (found) {
 			nvlist_add_number(nvl, "nr", nr);
 			nvlist_add_string(nvl, "name", anchor->name);
@@ -4638,8 +4654,10 @@ DIOCGETETHRULESETS_error:
 			else
 				nvlist_add_string(nvl, "path", "");
 		} else {
+			PF_RULES_RUNLOCK();
 			ERROUT(EBUSY);
 		}
+		PF_RULES_RUNLOCK();
 
 		nvlpacked = nvlist_pack(nvl, &nv->len);
 		if (nvlpacked == NULL)
@@ -5664,141 +5682,6 @@ DIOCGETSTATESV2_full:
 		error = pf_ioctl_get_addr(&npp);
 		memcpy(pp, &npp, sizeof(*pp));
 
-		break;
-	}
-
-	case DIOCCHANGEADDR: {
-		struct pfioc_pooladdr	*pca = (struct pfioc_pooladdr *)addr;
-		struct pf_kpool		*pool;
-		struct pf_kpooladdr	*oldpa = NULL, *newpa = NULL;
-		struct pf_kruleset	*ruleset;
-		struct pfi_kkif		*kif = NULL;
-
-		pca->anchor[sizeof(pca->anchor) - 1] = '\0';
-
-		if (pca->action < PF_CHANGE_ADD_HEAD ||
-		    pca->action > PF_CHANGE_REMOVE) {
-			error = EINVAL;
-			goto fail;
-		}
-		if (pca->addr.addr.type != PF_ADDR_ADDRMASK &&
-		    pca->addr.addr.type != PF_ADDR_DYNIFTL &&
-		    pca->addr.addr.type != PF_ADDR_TABLE) {
-			error = EINVAL;
-			goto fail;
-		}
-		if (pca->addr.addr.p.dyn != NULL) {
-			error = EINVAL;
-			goto fail;
-		}
-
-		if (pca->action != PF_CHANGE_REMOVE) {
-#ifndef INET
-			if (pca->af == AF_INET) {
-				error = EAFNOSUPPORT;
-				goto fail;
-			}
-#endif /* INET */
-#ifndef INET6
-			if (pca->af == AF_INET6) {
-				error = EAFNOSUPPORT;
-				goto fail;
-			}
-#endif /* INET6 */
-			newpa = malloc(sizeof(*newpa), M_PFRULE, M_WAITOK);
-			bcopy(&pca->addr, newpa, sizeof(struct pf_pooladdr));
-			if (newpa->ifname[0])
-				kif = pf_kkif_create(M_WAITOK);
-			newpa->kif = NULL;
-		}
-#define	ERROUT(x)	ERROUT_IOCTL(DIOCCHANGEADDR_error, x)
-		PF_RULES_WLOCK();
-		ruleset = pf_find_kruleset(pca->anchor);
-		if (ruleset == NULL)
-			ERROUT(EBUSY);
-
-		pool = pf_get_kpool(pca->anchor, pca->ticket, pca->r_action,
-		    pca->r_num, pca->r_last, 1, 1, PF_RDR);
-		if (pool == NULL)
-			ERROUT(EBUSY);
-
-		if (pca->action != PF_CHANGE_REMOVE) {
-			if (newpa->ifname[0]) {
-				newpa->kif = pfi_kkif_attach(kif, newpa->ifname);
-				pfi_kkif_ref(newpa->kif);
-				kif = NULL;
-			}
-
-			switch (newpa->addr.type) {
-			case PF_ADDR_DYNIFTL:
-				error = pfi_dynaddr_setup(&newpa->addr,
-				    pca->af);
-				break;
-			case PF_ADDR_TABLE:
-				newpa->addr.p.tbl = pfr_attach_table(ruleset,
-				    newpa->addr.v.tblname);
-				if (newpa->addr.p.tbl == NULL)
-					error = ENOMEM;
-				break;
-			}
-			if (error)
-				goto DIOCCHANGEADDR_error;
-		}
-
-		switch (pca->action) {
-		case PF_CHANGE_ADD_HEAD:
-			oldpa = TAILQ_FIRST(&pool->list);
-			break;
-		case PF_CHANGE_ADD_TAIL:
-			oldpa = TAILQ_LAST(&pool->list, pf_kpalist);
-			break;
-		default:
-			oldpa = TAILQ_FIRST(&pool->list);
-			for (int i = 0; oldpa && i < pca->nr; i++)
-				oldpa = TAILQ_NEXT(oldpa, entries);
-
-			if (oldpa == NULL)
-				ERROUT(EINVAL);
-		}
-
-		if (pca->action == PF_CHANGE_REMOVE) {
-			TAILQ_REMOVE(&pool->list, oldpa, entries);
-			switch (oldpa->addr.type) {
-			case PF_ADDR_DYNIFTL:
-				pfi_dynaddr_remove(oldpa->addr.p.dyn);
-				break;
-			case PF_ADDR_TABLE:
-				pfr_detach_table(oldpa->addr.p.tbl);
-				break;
-			}
-			if (oldpa->kif)
-				pfi_kkif_unref(oldpa->kif);
-			free(oldpa, M_PFRULE);
-		} else {
-			if (oldpa == NULL)
-				TAILQ_INSERT_TAIL(&pool->list, newpa, entries);
-			else if (pca->action == PF_CHANGE_ADD_HEAD ||
-			    pca->action == PF_CHANGE_ADD_BEFORE)
-				TAILQ_INSERT_BEFORE(oldpa, newpa, entries);
-			else
-				TAILQ_INSERT_AFTER(&pool->list, oldpa,
-				    newpa, entries);
-		}
-
-		pool->cur = TAILQ_FIRST(&pool->list);
-		pf_addrcpy(&pool->counter, &pool->cur->addr.v.a.addr, pca->af);
-		PF_RULES_WUNLOCK();
-		break;
-
-#undef ERROUT
-DIOCCHANGEADDR_error:
-		if (newpa != NULL) {
-			if (newpa->kif)
-				pfi_kkif_unref(newpa->kif);
-			free(newpa, M_PFRULE);
-		}
-		PF_RULES_WUNLOCK();
-		pf_kkif_free(kif);
 		break;
 	}
 

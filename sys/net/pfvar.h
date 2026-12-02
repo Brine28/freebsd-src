@@ -1705,6 +1705,8 @@ struct pf_pdesc {
 		struct icmp		icmp;
 #ifdef INET6
 		struct icmp6_hdr	icmp6;
+		struct mld_hdr		mld;
+		struct nd_neighbor_solicit	nd_ns;
 #endif /* INET6 */
 		char any[0];
 	} hdr;
@@ -2284,7 +2286,6 @@ struct pfioc_iface {
 #define DIOCADDADDR	_IOWR('D', 52, struct pfioc_pooladdr)
 #define DIOCGETADDRS	_IOWR('D', 53, struct pfioc_pooladdr)
 #define DIOCGETADDR	_IOWR('D', 54, struct pfioc_pooladdr)
-#define DIOCCHANGEADDR	_IOWR('D', 55, struct pfioc_pooladdr)
 #define	DIOCGETRULESETS	_IOWR('D', 58, struct pfioc_ruleset)
 #define	DIOCGETRULESET	_IOWR('D', 59, struct pfioc_ruleset)
 #define	DIOCRCLRTABLES	_IOWR('D', 60, struct pfioc_table)
